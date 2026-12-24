@@ -2,6 +2,8 @@
 
 Personal platform that finds fresher hiring posts, matches them to your resumes, drafts and independently verifies application emails, and sends them through your own Gmail — only when policy allows. Link-based jobs are never auto-submitted; you finish those yourself.
 
+[![Find And Track Job Applications Effortlessly](https://repoclip.io/api/badge/f90a9b23-cc06-47ab-a108-66e29a6790b7)](https://repoclip.io/v/f90a9b23-cc06-47ab-a108-66e29a6790b7)
+
 **Safe by default:** `AUTO_SEND_ENABLED=false`. Nothing is sent until you connect Gmail, turn auto-send on, and the email passes every check.
 
 ## What is and isn't verified (read this first)
