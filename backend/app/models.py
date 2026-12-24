@@ -378,7 +378,8 @@ class Application(Base):
     emails: Mapped[list["ApplicationEmail"]] = relationship(cascade="all, delete-orphan")
     events: Mapped[list["ApplicationEvent"]] = relationship(cascade="all, delete-orphan")
 
-    __table_args__ = (UniqueConstraint("job_id", name="uq_application_job"),)
+    __table_args__ = (UniqueConstraint("job_id", name="uq_application_job"),
+                  Index("ix_application_method_status", "method", "status"))
 
 
 class ApplicationEmail(Base):

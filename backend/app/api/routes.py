@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+
+
+
 from ..config import get_settings
 from ..db import SessionLocal
 from ..models import (
@@ -22,6 +25,7 @@ from ..security import (
 from ..services import analytics as analytics_svc
 from ..services import candidate, gmail, scheduling
 from ..services.application_flow import prepare_email_application
+from ..services.app_counts import APPLIED_STATUSES, application_counts
 from ..services.common import audit, get_all_settings, set_setting
 from ..services.contacts import is_suppressed
 from ..services.discovery.pipeline import import_manual
@@ -303,10 +307,17 @@ def reverify_contact(cid: int, db: Session = DB):
 
 
 # ------------------------------------------------------------------ applications
+@router.get("/applications/counts")
+def application_counts_route(db: Session = DB):
+    return application_counts(db)
+
+
 @router.get("/applications")
 def list_applications(method: str | None = None, status: str | None = None, q: str | None = None,
-                      history: bool = False, min_score: float | None = None, page: int = 1, page_size: int = 25,
+                      tab: str = Query("active", pattern="^(active|applied|all)$"),
+                      history: bool = False, min_score: float | None = None, page: int = 1, page_size: int = 20,
                       db: Session = DB):
+    """Newest-found first. `tab=active` is work still to do; `tab=applied` is everything finished with."""
     page, size = page_params(page, page_size)
     stmt = select(Application).join(JobPost, JobPost.id == Application.job_id)
     if method:
@@ -314,16 +325,25 @@ def list_applications(method: str | None = None, status: str | None = None, q: s
     if status:
         stmt = stmt.where(Application.status.in_(status.split(",")))
     if history:
-        stmt = stmt.where(Application.status.in_(("SENT", "APPLIED", "REPLIED", "CLOSED", "NOT_INTERESTED", "SEND_FAILED")))
+        tab = "applied"
+        stmt = stmt.where(Application.status.in_(APPLIED_STATUSES + ("SEND_FAILED",)))
+    elif tab == "active":
+        stmt = stmt.where(Application.status.notin_(APPLIED_STATUSES))
+    elif tab == "applied":
+        stmt = stmt.where(Application.status.in_(APPLIED_STATUSES))
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(JobPost.company_name.ilike(like), JobPost.job_title.ilike(like)))
     if min_score is not None:
         stmt = stmt.join(JobResumeMatch, JobResumeMatch.id == Application.match_id).where(JobResumeMatch.score >= min_score)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = db.scalars(stmt.order_by(JobPost.published_at.desc().nullslast(), Application.id.desc())
-                      .offset((page - 1) * size).limit(size)).all()
+    if tab == "applied":  # most recently finished first
+        order = (func.coalesce(Application.sent_at, Application.applied_at, Application.updated_at).desc(), Application.id.desc())
+    else:  # most recently FOUND by us first (not the post's own date)
+        order = (JobPost.discovered_at.desc(), Application.id.desc())
+    rows = db.scalars(stmt.order_by(*order).offset((page - 1) * size).limit(size)).all()
     return paged([application_dict(db, a) for a in rows], total, page, size)
+
 
 
 @router.get("/review")

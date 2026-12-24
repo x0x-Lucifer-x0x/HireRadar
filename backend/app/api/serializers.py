@@ -97,7 +97,7 @@ def application_dict(db: Session, a: Application, detail: bool = False) -> dict:
     d = {
         "id": a.id, "method": a.method, "status": a.status, "review_reasons": a.review_reasons or [],
         "notes": a.notes, "applied_at": iso(a.applied_at), "sent_at": iso(a.sent_at), "created_at": iso(a.created_at),
-        "updated_at": iso(a.updated_at), "job": job_dict(j),
+        "updated_at": iso(a.updated_at), "found_at": iso(j.discovered_at), "job": job_dict(j),
         "resume": None if a.resume is None else {"id": a.resume.id, "filename": a.resume.filename},
         "match_score": match.score if match else None,
         "eligibility_status": match.eligibility_status if match else None,

@@ -19,23 +19,25 @@ def _aware(d: datetime | None) -> datetime | None:
 
 
 def dashboard_kpis(db: Session, now: datetime | None = None) -> dict:
+    from .app_counts import application_counts
     now = now or datetime.now(timezone.utc)
     today = start_of_today_utc(now)
     week = now - timedelta(days=7)
     threshold = float(get_setting(db, "match_threshold"))
+    counts = application_counts(db, now)
     return {
         "jobs_discovered_today": db.scalar(select(func.count(JobPost.id)).where(JobPost.discovered_at >= today)) or 0,
         "relevant_opportunities": db.scalar(select(func.count(JobPost.id)).where(JobPost.is_relevant.is_(True))) or 0,
         "email_applications_sent": db.scalar(select(func.count(func.distinct(ApplicationEmail.application_id))).where(
             ApplicationEmail.status == "SENT")) or 0,
-        "external_pending": db.scalar(select(func.count(Application.id)).where(
-            Application.method == "LINK", Application.status.in_(("NEW", "MATCHED", "SAVED", "REVIEW_REQUIRED")))) or 0,
+        "external_pending": counts["link"]["active"],
+        "email_active": counts["email"]["active"],
+        "found_today": counts["found_today"],
         "applications_this_week": (db.scalar(select(func.count(Application.id)).where(
             (Application.sent_at >= week) | (Application.applied_at >= week))) or 0),
         "matches_above_threshold": db.scalar(select(func.count(JobResumeMatch.id)).where(
             JobResumeMatch.is_selected.is_(True), JobResumeMatch.score >= threshold)) or 0,
-        "needs_review": db.scalar(select(func.count(Application.id)).where(
-            Application.status.in_(("REVIEW_REQUIRED", "VERIFICATION_FAILED", "SEND_FAILED")))) or 0,
+        "needs_review": counts["needs_review"],
         "replies": db.scalar(select(func.count(EmailReply.id))) or 0,
         "sent_today": db.scalar(select(func.count(func.distinct(ApplicationEmail.application_id))).where(
             ApplicationEmail.status == "SENT", ApplicationEmail.sent_at >= today)) or 0,

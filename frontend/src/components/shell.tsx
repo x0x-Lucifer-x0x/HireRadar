@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { auth, fetcher } from "@/lib/api";
-import type { Dashboard } from "@/lib/types";
+import type { AppCounts, Dashboard } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -46,6 +46,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
     alerts: { provider: string; state: string; message: string }[];
   }>(ready ? "/usage" : null, fetcher, { refreshInterval: 60000 });
 
+  const { data: counts } = useSWR<AppCounts>(
+    ready ? "/applications/counts" : null,
+    fetcher,
+    { refreshInterval: 30000 },
+  );
+
   useEffect(() => {
     if (!auth.get()) router.replace("/login");
     else setReady(true);
@@ -53,13 +59,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => setOpen(false), [path]);
   if (!ready) return null;
 
-  const attention = data?.kpis.needs_review ?? 0;
-  const pending = data?.kpis.external_pending ?? 0;
   const badge = (href: string) =>
-    href === "/email" && attention
-      ? attention
-      : href === "/links" && pending
-        ? pending
+    href === "/email"
+      ? (counts?.email.active ?? 0)
+      : href === "/links"
+        ? (counts?.link.active ?? 0)
         : 0;
 
   const nav = (
@@ -83,8 +87,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <span className="flex-1">{label}</span>
             {n > 0 && (
               <span
+                key={n}
                 className={cn(
-                  "rounded-md px-1.5 text-xs tabular-nums",
+                  "animate-pop rounded-md px-1.5 text-xs tabular-nums",
                   active ? "bg-pine/10" : "bg-line text-muted",
                 )}
               >
@@ -180,9 +185,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         )}
         {usage && usage.alerts.length > 0 && (
-          <div role="status" className="border-b border-amber/20 bg-amber-soft px-6 py-2.5 text-sm text-amber">
-            {usage.alerts[0].message}{usage.alerts.length > 1 ? ` (+${usage.alerts.length - 1} more)` : ""}{" "}
-            <Link href="/usage" className="font-medium underline">Review API usage</Link>
+          <div
+            role="status"
+            className="border-b border-amber/20 bg-amber-soft px-6 py-2.5 text-sm text-amber"
+          >
+            {usage.alerts[0].message}
+            {usage.alerts.length > 1
+              ? ` (+${usage.alerts.length - 1} more)`
+              : ""}{" "}
+            <Link href="/usage" className="font-medium underline">
+              Review API usage
+            </Link>
           </div>
         )}
         <main className="mx-auto max-w-[1200px] px-4 py-8 sm:px-8">
