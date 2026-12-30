@@ -95,8 +95,11 @@ def dashboard(db: Session = DB):
 
 
 @router.get("/analytics")
-def analytics(start: datetime | None = None, end: datetime | None = None, db: Session = DB):
-    return analytics_svc.analytics(db, start, end)
+def analytics(start: datetime | None = None, end: datetime | None = None,
+              period: str = Query("all", pattern="^(day|week|month|year|all)$"), db: Session = DB):
+    """period = day / week / month / year / all. Explicit start/end (custom range) wins over period."""
+    return analytics_svc.analytics(db, start, end, None if (start or end) else period)
+
 
 
 # ------------------------------------------------------------------ jobs

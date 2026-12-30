@@ -68,3 +68,28 @@ def test_one_row_per_job_and_paging_is_stable(db):
         seen += [i["id"] for i in r["items"]]
     assert len(seen) == 45 and len(set(seen)) == 45
     assert r["total"] == 45 and r["pages"] == 3
+
+
+# ---- task 5: dashboard = today, analytics = totals + period switch
+def test_dashboard_today_vs_analytics_periods(db):
+    from app.models import ApplicationEmail
+    today = _add(db, 1, found_min_ago=5)
+    _add(db, 2, found_min_ago=60 * 24 * 3)      # 3 days ago
+    _add(db, 3, found_min_ago=60 * 24 * 20)     # 20 days ago
+    _add(db, 4, found_min_ago=60 * 24 * 200)    # 200 days ago
+    old = db.query(Application).filter(Application.job_id == today.id).one()
+    db.add(ApplicationEmail(application_id=old.id, recipient_email="a@b.co", subject="s", body="b", status="SENT",
+                            sent_at=NOW - timedelta(minutes=1)))
+    db.commit()
+
+    k = client.get("/api/v1/dashboard", headers=H).json()["kpis"]
+    assert (k["today_posts_found"], k["today_relevant"], k["today_new_jobs"]) == (1, 1, 1)
+    assert k["today_drafts_prepared"] == 1 and k["today_emails_sent"] == 1
+
+    got = {p: client.get(f"/api/v1/analytics?period={p}", headers=H).json()["total_posts_discovered"]
+           for p in ("day", "week", "month", "year", "all")}
+    assert got == {"day": 1, "week": 2, "month": 3, "year": 4, "all": 4}
+    d = client.get("/api/v1/analytics?period=day", headers=H).json()
+    assert d["applications_sent"] == 1 and d["activity"]["emails_sent"] == 1
+    assert client.get("/api/v1/analytics?period=week", headers=H).json()["applications_sent"] == 1
+    assert client.get("/api/v1/analytics?period=nope", headers=H).status_code == 422

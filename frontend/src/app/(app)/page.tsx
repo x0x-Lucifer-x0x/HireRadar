@@ -3,19 +3,21 @@ import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
 import { ApplicationDrawer, type DrawerSection } from "@/components/application-views";
+import { CountUp } from "@/components/ui/count-up";
 import { StatusBadge } from "@/components/signals";
 import { Badge, Card, EmptyState, ErrorNote, PageHeader, Skeleton } from "@/components/ui/primitives";
 import { fetcher } from "@/lib/api";
 import type { Application, Dashboard } from "@/lib/types";
 import { timeAgo } from "@/lib/utils";
 
+// Today only. Totals and longer periods are on the Analytics page.
 const KPIS: [string, string, string?][] = [
-  ["jobs_discovered_today", "Discovered today"],
-  ["relevant_opportunities", "Relevant opportunities"],
-  ["email_applications_sent", "Emails sent"],
-  ["external_pending", "Links to complete", "/links"],
-  ["applications_this_week", "Applications this week"],
-  ["matches_above_threshold", "Strong resume matches"],
+  ["today_scans_run", "Scans run"],
+  ["today_posts_found", "Posts found"],
+  ["today_relevant", "Relevant"],
+  ["today_new_jobs", "New jobs", "/email"],
+  ["today_drafts_prepared", "Drafts prepared"],
+  ["today_emails_sent", "Emails sent"],
 ];
 
 const REPLY_LABEL: Record<string, string> = {
@@ -42,13 +44,14 @@ export default function DashboardPage() {
 
   return (
     <>
-      <PageHeader title="Dashboard" description="What was found, what was sent, and what needs you." />
+      <PageHeader title="Dashboard" description="Today so far: what was found, what was sent, and what needs you."
+        actions={<Link href="/analytics" className="text-sm text-muted underline-offset-2 hover:text-ink hover:underline">See totals and other periods</Link>} />
       {error ? <ErrorNote error={error} /> : !data ? <Skeleton className="h-24" /> : (
         <>
           <Card className="grid grid-cols-2 divide-line sm:grid-cols-3 lg:grid-cols-6 [&>*]:border-line max-lg:[&>*:nth-child(n+3)]:border-t sm:max-lg:[&>*:nth-child(n+4)]:border-t lg:[&>*+*]:border-l">
             {KPIS.map(([k, label, href]) => {
-              const inner = (<><p className="text-[26px] font-semibold leading-none tracking-tight">{data.kpis[k] ?? 0}</p><p className="mt-2 text-xs text-muted">{label}</p></>);
-              return href ? <Link key={k} href={href} className="p-4 hover:bg-paper">{inner}</Link> : <div key={k} className="p-4">{inner}</div>;
+              const inner = (<><p className="text-[26px] font-semibold leading-none tracking-tight"><CountUp value={data.kpis[k] ?? 0} /></p><p className="mt-2 text-xs text-muted">{label}</p></>);
+              return href ? <Link key={k} href={href} className="p-4 transition-colors hover:bg-paper">{inner}</Link> : <div key={k} className="p-4">{inner}</div>;
             })}
           </Card>
 

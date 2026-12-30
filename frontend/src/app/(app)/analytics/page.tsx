@@ -1,11 +1,14 @@
 "use client";
 import { useState } from "react";
 import useSWR from "swr";
-import { Card, EmptyState, ErrorNote, Input, PageHeader, Skeleton } from "@/components/ui/primitives";
+import { CountUp } from "@/components/ui/count-up";
+import { Card, EmptyState, ErrorNote, PageHeader, Skeleton } from "@/components/ui/primitives";
 import { fetcher } from "@/lib/api";
-import { SOURCE_LABEL } from "@/lib/utils";
+import { cn, SOURCE_LABEL } from "@/lib/utils";
 
+type Activity = { scans_run: number; posts_found: number; relevant: number; new_jobs: number; drafts_prepared: number; emails_sent: number; links_applied: number };
 type A = {
+  activity: Activity;
   total_posts_discovered: number; relevant_opportunities: number; jobs_by_city: Record<string, number>;
   jobs_by_role: Record<string, number>; jobs_by_experience: Record<string, number>; applications_sent: number;
   link_applications_pending: number; link_applications_applied: number;
@@ -36,33 +39,59 @@ function Bars({ title, data, empty = "No data in this range" }: { title: string;
   );
 }
 
+const PERIODS = [
+  { id: "day", label: "Today" }, { id: "week", label: "7 days" }, { id: "month", label: "30 days" },
+  { id: "year", label: "12 months" }, { id: "all", label: "All time" },
+] as const;
+type Period = (typeof PERIODS)[number]["id"];
+
+function PeriodSwitch({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {
+  const i = PERIODS.findIndex((p) => p.id === value);
+  return (
+    <div role="tablist" aria-label="Period" className="relative inline-grid grid-cols-5 rounded-lg bg-line/60 p-1">
+      <span aria-hidden className="absolute inset-y-1 left-1 w-[calc((100%-8px)/5)] rounded-md bg-surface shadow-card transition-transform duration-300 ease-out"
+        style={{ transform: `translateX(${i * 100}%)` }} />
+      {PERIODS.map((p) => (
+        <button key={p.id} role="tab" aria-selected={value === p.id} onClick={() => onChange(p.id)}
+          className={cn("relative z-10 rounded-md px-3 py-1.5 text-sm font-medium transition-colors active:scale-[0.97]", value === p.id ? "text-ink" : "text-muted hover:text-ink")}>
+          {p.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Stat({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
-  return <div className="p-4"><p className="text-[22px] font-semibold leading-none tracking-tight">{value}</p><p className="mt-2 text-xs text-muted">{label}</p>{hint && <p className="mt-0.5 text-[11px] text-faint">{hint}</p>}</div>;
+  return <div className="p-4"><p className="text-[22px] font-semibold leading-none tracking-tight">{typeof value === "number" ? <CountUp value={value} /> : <span className="text-base leading-tight">{value}</span>}</p><p className="mt-2 text-xs text-muted">{label}</p>{hint && <p className="mt-0.5 text-[11px] text-faint">{hint}</p>}</div>;
 }
 
 export default function Analytics() {
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
-  const qs = new URLSearchParams();
-  if (start) qs.set("start", new Date(start).toISOString());
-  if (end) qs.set("end", new Date(end + "T23:59:59").toISOString());
-  const { data, error } = useSWR<A>(`/analytics?${qs}`, fetcher);
+  const [period, setPeriod] = useState<Period>("all");
+  const { data, error, isValidating } = useSWR<A>(`/analytics?period=${period}`, fetcher, { keepPreviousData: true });
+  const label = PERIODS.find((p) => p.id === period)!.label.toLowerCase();
 
   return (
     <>
-      <PageHeader title="Analytics" description="Computed from your own records only. Where there isn't enough data, it says so instead of guessing."
-        actions={<div className="flex items-center gap-2 text-sm text-muted">
-          <label className="flex items-center gap-1.5">From <Input type="date" className="w-auto" value={start} onChange={(e) => setStart(e.target.value)} /></label>
-          <label className="flex items-center gap-1.5">To <Input type="date" className="w-auto" value={end} onChange={(e) => setEnd(e.target.value)} /></label></div>} />
+      <PageHeader title="Analytics" description="Totals from your own records. Switch the period to see any metric for today, the last week, month or year. Where there isn't enough data, it says so instead of guessing."
+        actions={<PeriodSwitch value={period} onChange={setPeriod} />} />
       <ErrorNote error={error} />
-      {!data ? <Skeleton className="h-48" /> : data.total_posts_discovered === 0 ? (
-        <EmptyState title="Nothing to analyse yet" body="Analytics fill in as discovery runs and applications move through the pipeline." />
+      {!data ? <Skeleton className="h-48" /> : data.total_posts_discovered === 0 && data.activity.scans_run === 0 ? (
+        <EmptyState title={period === "all" ? "Nothing to analyse yet" : `No activity in ${label}`}
+          body={period === "all" ? "Analytics fill in as discovery runs and applications move through the pipeline." : "Try a longer period, or run a scan from Discovery History."} />
       ) : (
-        <>
+        <div className={cn("transition-opacity duration-200", isValidating && "opacity-60")}>
+          <Card className="mb-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 [&>*]:border-line max-lg:[&>*:nth-child(n+3)]:border-t lg:[&>*+*]:border-l">
+            <Stat label="Scans run" value={data.activity.scans_run} />
+            <Stat label="Posts found" value={data.activity.posts_found} />
+            <Stat label="Relevant" value={data.activity.relevant} />
+            <Stat label="New jobs" value={data.activity.new_jobs} />
+            <Stat label="Drafts prepared" value={data.activity.drafts_prepared} />
+            <Stat label="Emails sent" value={data.activity.emails_sent} hint={`${data.activity.links_applied} applied via link`} />
+          </Card>
           <Card className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 [&>*]:border-line max-lg:[&>*:nth-child(n+3)]:border-t lg:[&>*+*]:border-l">
-            <Stat label="Posts discovered" value={data.total_posts_discovered} />
-            <Stat label="Relevant" value={data.relevant_opportunities} />
-            <Stat label="Emails sent" value={data.applications_sent} />
+            <Stat label="Contacts verified" value={data.verified_contacts} />
+            <Stat label="Relevant opportunities" value={data.relevant_opportunities} />
+            <Stat label="Applications sent" value={data.applications_sent} />
             <Stat label="Links pending" value={data.link_applications_pending} hint={`${data.link_applications_applied} applied`} />
             <Stat label="Invalid email rate" value={pct(data.invalid_email_rate)} />
             <Stat label="Reply rate" value={pct(data.reply_rate)} hint={data.reply_rate == null ? "Needs sent emails and reply tracking" : undefined} />
@@ -83,7 +112,7 @@ export default function Analytics() {
               {data.provider_performance.length === 0 ? <p className="text-sm text-muted">No searches recorded.</p> :
                 <ul className="space-y-1 text-sm">{data.provider_performance.map((p) => <li key={p.provider} className="flex justify-between"><span>{p.provider}</span><span className="tabular-nums text-muted">{p.queries} searches · {p.results} results · {p.errors} errors</span></li>)}</ul>}</Card>
           </div>
-        </>
+        </div>
       )}
     </>
   );
