@@ -6,6 +6,7 @@
   python -m app.cli scan       # index resumes in assets/resumes/ and store copies in the database (run once locally)
   python -m app.cli push-profile  # store assets/profile/candidate_profile.json in the database
   python -m app.cli status     # print scheduler and LLM router status
+  python -m app.cli verification-reasons  # rank why drafts fail verification (most common first)
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="app.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run"); r.add_argument("--now", action="store_true", help="force a discovery run now")
-    sub.add_parser("restore"); sub.add_parser("status"); sub.add_parser("scan"); sub.add_parser("push-profile")
+    sub.add_parser("restore"); sub.add_parser("status"); sub.add_parser("scan"); sub.add_parser("push-profile"); sub.add_parser("verification-reasons")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -40,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "scan":
             from .services.resume_engine import scan_resume_directory
             out = scan_resume_directory(db)
+        elif args.cmd == "verification-reasons":
+            from .services.verification_stats import failure_reasons
+            out = failure_reasons(db)
         elif args.cmd == "push-profile":
             from .services import candidate
             out = candidate.save_profile(candidate.load_profile(), db)

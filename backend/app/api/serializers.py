@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote_plus
 
 from sqlalchemy.orm import Session
 
+from ..services.verification_messages import classify_legacy, explain_send_reason, summarize
 from ..models import Application, ApplicationEmail, JobPost, JobResumeMatch, ResumeFile
 from ..services.resume_engine import effective_tags
 
@@ -70,8 +72,27 @@ def resume_dict(r: ResumeFile, detail: bool = False) -> dict:
     return d
 
 
+def report_findings(rep) -> tuple[list[dict], bool]:
+    """(findings, legacy). Reports saved before findings existed are shown from their old text; they can't be
+    approved until re-verified, and anything we can't classify is treated as hard."""
+    if rep.findings is not None:
+        return rep.findings, False
+    out = []
+    for text, is_err in [(t, True) for t in rep.errors or []] + [(t, False) for t in rep.warnings or []]:
+        code, level = classify_legacy(text)
+        if not is_err:
+            level = "WARN"
+        elif level in ("UNKNOWN", "WARN"):
+            level = "HARD"
+        out.append({"code": code, "level": level, "title": text.removeprefix("CRITICAL: "), "what": "",
+                    "fix": "Press Re-verify for a clearer explanation."})
+    return out, True
+
+
 def email_dict(e: ApplicationEmail, with_body: bool = True) -> dict:
     rep = e.verification_reports[-1] if e.verification_reports else None
+    findings, legacy = report_findings(rep) if rep is not None else ([], False)
+    sm = summarize(findings)
     d = {"id": e.id, "recipient_email": e.recipient_email, "recipient_name": e.recipient_name, "subject": e.subject,
          "status": e.status, "generator": e.generator, "sent_at": iso(e.sent_at), "gmail_message_id": e.gmail_message_id,
          "attachment": e.attachment_path.rsplit("/", 1)[-1] if e.attachment_path else None,
@@ -81,8 +102,12 @@ def email_dict(e: ApplicationEmail, with_body: bool = True) -> dict:
              "recipient_valid": rep.recipient_valid, "attachment_valid": rep.attachment_valid, "errors": rep.errors or [],
              "warnings": rep.warnings or [], "confidence_score": rep.confidence_score,
              "approval_recommendation": rep.approval_recommendation, "llm_review": rep.llm_review,
+             "findings": findings, "hard": sm["hard"], "soft": sm["soft"], "notes": sm["notes"],
+             "can_approve_anyway": sm["can_approve_anyway"] and not legacy and rep.verification_status != "PASSED",
              "created_at": iso(rep.created_at)},
-         "attempts": [{"outcome": a.outcome, "error": a.error, "at": iso(a.created_at)} for a in e.attempts]}
+         "manually_approved": bool(e.manually_approved), "approved_at": iso(e.approved_at),
+         "attempts": [{"outcome": a.outcome, "error": a.error, "at": iso(a.created_at),
+                       "explained": explain_send_reason(a.error) if a.error else None} for a in e.attempts]}
     if with_body:
         d["body"] = e.body
     return d
@@ -95,7 +120,8 @@ def application_dict(db: Session, a: Application, detail: bool = False) -> dict:
     emails = a.emails
     contacts = {c.id: c for c in (db.get(Contact, e.contact_id) for e in emails if e.contact_id) if c}
     d = {
-        "id": a.id, "method": a.method, "status": a.status, "review_reasons": a.review_reasons or [],
+        "id": a.id, "method": a.method, "status": a.status,
+        "review_reasons": [r.removeprefix("CRITICAL: ") for r in (a.review_reasons or [])],
         "notes": a.notes, "applied_at": iso(a.applied_at), "sent_at": iso(a.sent_at), "created_at": iso(a.created_at),
         "updated_at": iso(a.updated_at), "found_at": iso(j.discovered_at), "job": job_dict(j),
         "resume": None if a.resume is None else {"id": a.resume.id, "filename": a.resume.filename},
@@ -115,6 +141,12 @@ def application_dict(db: Session, a: Application, detail: bool = False) -> dict:
             "relevant_experience": match.relevant_experience, "eligibility_status": match.eligibility_status,
             "explanation": match.explanation}
         d["emails"] = [email_dict(e) for e in emails]
+        # where to look when something could not be confirmed automatically
+        d["check_links"] = {
+            "post": j.original_post_url,
+            "company": f"https://{j.official_company_domain}" if j.official_company_domain else None,
+            "search": (f"https://www.google.com/search?q={quote_plus(j.company_name + ' careers')}" if j.company_name else None),
+        }
         d["events"] = [{"type": ev.event_type, "detail": ev.detail, "at": iso(ev.created_at)} for ev in a.events]
         d["job"] = job_dict(j, detail=True)
     return d

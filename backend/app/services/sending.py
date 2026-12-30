@@ -23,6 +23,7 @@ from ..models import (
 from .common import audit, get_all_settings, set_setting
 from .contacts import is_suppressed
 from .gmail import GmailAuthError, GmailRateLimited, GmailSender, GmailSendError, build_mime, get_user
+from .verification_messages import summarize
 from .verifier import verify_application_email
 
 log = logging.getLogger(__name__)
@@ -119,29 +120,83 @@ def evaluate_policy(db: Session, email: ApplicationEmail, *, automatic: bool, no
     # verification must be recent and passed
     rep = db.scalar(select(EmailVerificationReport).where(EmailVerificationReport.application_email_id == email.id)
                     .order_by(EmailVerificationReport.id.desc()))
-    if rep is None or rep.verification_status != "PASSED" or rep.approval_recommendation != "APPROVE":
+    if rep is None:
+        deny("No passing independent verification report")
+    elif rep.verification_status == "PASSED" and rep.approval_recommendation == "APPROVE":
+        pass
+    elif not automatic and approval_covers(email, rep.findings):
+        pass  # a person approved these exact soft findings; nothing hard is present
+    elif email.manually_approved:
+        deny("The checks changed after you approved anyway; review the new problems")
+    elif rep.verification_status != "PASSED" or rep.approval_recommendation != "APPROVE":
         deny("No passing independent verification report")
     elif now - rep.created_at.replace(tzinfo=rep.created_at.tzinfo or timezone.utc) > timedelta(hours=24):
         deny("Verification report is older than 24 hours; re-verify")
     return d
 
 
+def approval_covers(email: ApplicationEmail, findings: list[dict] | None) -> bool:
+    """True when a person approved anyway AND the current findings contain nothing hard and nothing new."""
+    if not email.manually_approved or not findings:
+        return False
+    sm = summarize(findings)
+    return bool(sm["soft"]) and not sm["hard"] and {f["code"] for f in sm["soft"]} <= set(email.approved_codes or [])
+
+
 def record_verification(db: Session, email: ApplicationEmail, report, *, application: Application) -> None:
+    approved = report.verification_status != "PASSED" and approval_covers(email, report.findings)
+    if email.manually_approved and not approved and report.verification_status != "PASSED":
+        email.manually_approved, email.approved_codes = False, None  # new problems appeared: the approval no longer applies
     db.add(EmailVerificationReport(
         application_email_id=email.id, verification_status=report.verification_status,
         job_details_valid=report.job_details_valid, candidate_details_valid=report.candidate_details_valid,
         email_content_valid=report.email_content_valid, recipient_valid=report.recipient_valid,
         attachment_valid=report.attachment_valid, errors=report.errors, warnings=report.warnings,
         confidence_score=report.confidence_score, approval_recommendation=report.approval_recommendation,
-        llm_review=report.llm_review))
+        llm_review=report.llm_review, findings=report.findings))
     if report.verification_status == "PASSED":
         email.status = "VERIFIED"
+    elif approved:
+        email.status = "VERIFIED"  # stays sendable by a person (never by auto-send)
     else:
         email.status = "BLOCKED"
-        application.status = ApplicationStatus.VERIFICATION_FAILED.value
-        application.review_reasons = list({*(application.review_reasons or []), *report.errors[:5]})
+        sm = summarize(report.findings)
+        # Only soft problems -> a person can decide ("Needs review"); anything hard -> failed.
+        application.status = (ApplicationStatus.REVIEW_REQUIRED.value if sm["can_approve_anyway"]
+                              else ApplicationStatus.VERIFICATION_FAILED.value)
+        titles = [f["title"] for f in sm["hard"] + sm["soft"]] or [e.removeprefix("CRITICAL: ") for e in report.errors]
+        application.review_reasons = list(dict.fromkeys(titles))[:5]
     db.add(ApplicationEvent(application_id=application.id, event_type="verification",
                             detail={"email_id": email.id, "status": report.verification_status, "errors": report.errors[:5]}))
+
+
+def approve_anyway(db: Session, email: ApplicationEmail, *, use_llm: bool = True, note: str | None = None) -> tuple[bool, dict]:
+    """A person accepts the SOFT findings on this email. Re-verifies first so the decision is on current facts.
+    Never allowed when anything hard is present. The approval is stored with the exact finding codes accepted."""
+    app = db.get(Application, email.application_id)
+    if email.status in ("SENT", "SENDING"):
+        return False, {"title": "Already sent", "fix": "Nothing to approve."}
+    report = verify_application_email(db, email, use_llm=use_llm,
+                                      min_recipient_status=get_all_settings(db)["min_email_verification"])
+    email.manually_approved, email.approved_codes = False, None
+    record_verification(db, email, report, application=app)
+    if report.verification_status == "PASSED":
+        db.commit()
+        return True, {"title": "Passed", "fix": "All checks passed; no approval needed.", "codes": []}
+    sm = summarize(report.findings)
+    if sm["hard"]:
+        db.commit()
+        return False, {"title": "Can't approve anyway", "fix": "These must be fixed first.",
+                       "blocking": [{"title": f["title"], "what": f["what"], "fix": f["fix"]} for f in sm["hard"]]}
+    codes = sorted({f["code"] for f in sm["soft"]})
+    now = datetime.now(timezone.utc)
+    email.manually_approved, email.approved_codes, email.approved_at, email.status = True, codes, now, "VERIFIED"
+    app.status = ApplicationStatus.READY_TO_SEND.value
+    detail = {"email_id": email.id, "codes": codes, "titles": [f["title"] for f in sm["soft"]], "note": (note or "")[:500]}
+    db.add(ApplicationEvent(application_id=app.id, event_type="approved_anyway", detail=detail))
+    audit(db, "verification.approved_anyway", "application_email", email.id, detail)
+    db.commit()
+    return True, {"title": "Approved", "fix": "You can send it now.", "codes": codes}
 
 
 def send_email(db: Session, email: ApplicationEmail, *, automatic: bool, sender: GmailSender | None = None,
@@ -191,7 +246,7 @@ def send_email(db: Session, email: ApplicationEmail, *, automatic: bool, sender:
         return _fail(db, email, app, f"Gmail send error: {exc}", halt=f"Gmail send error: {exc}"[:300])
     except Exception as exc:  # unexpected errors stop sending too
         return _fail(db, email, app, f"Unexpected send error: {type(exc).__name__}", halt="Unexpected sending error")
-    
+
     email.status, email.sent_at = "SENT", now
     email.gmail_message_id, email.gmail_thread_id, email.rfc_message_id = res.get("id"), res.get("threadId"), res.get("rfc_message_id")
     app.status, app.sent_at = ApplicationStatus.SENT.value, now

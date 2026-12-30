@@ -5,9 +5,10 @@ import { ExternalLink, Globe } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Button, linkButtonClass } from "@/components/ui/button";
 import { Badge, Card, ErrorNote, Skeleton, Textarea } from "@/components/ui/primitives";
+import { VerificationPanel } from "@/components/verification-panel";
 import { FreshBadge, ScoreRing, StatusBadge, VerificationLedger, VerifyBadge } from "@/components/signals";
 import { api, fetcher } from "@/lib/api";
-import type { Application } from "@/lib/types";
+import type { Application, Dashboard } from "@/lib/types";
 import { cn, dateTime, experienceLabel, foundAgo, SOURCE_LABEL, timeAgo } from "@/lib/utils";
 
 export type DrawerSection = "details" | "match" | "email" | "verification";
@@ -174,6 +175,8 @@ export function ApplicationDrawer({ id, section, onClose, onChanged }: {
   id: number | null; section: DrawerSection; onClose: () => void; onChanged: () => void;
 }) {
   const { data: a, error, mutate: reload } = useSWR<Application>(id ? `/applications/${id}` : null, fetcher);
+  const { data: dash } = useSWR<Dashboard>(id ? "/dashboard" : null, fetcher);
+  const sys = dash?.system;
   const [tab, setTab] = useState<DrawerSection>(section);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<unknown>(null);
@@ -185,9 +188,18 @@ export function ApplicationDrawer({ id, section, onClose, onChanged }: {
   const run = async (label: string, path: string) => {
     setBusy(label); setActionErr(null); setActionNote(null);
     try {
-      const res = await api<{ drafts?: number; verified?: number; reasons?: string[] }>(path, { method: "POST" });
+      const res = await api<{ drafts?: number; verified?: number; reasons?: string[]; can_approve_anyway?: boolean;
+        results?: { sent: boolean; recipient: string; messages?: { title: string; fix: string }[] }[] }>(path, { method: "POST" });
       if (label === "prepare" && res && Array.isArray(res.reasons)) {
-        setActionNote(res.reasons.length ? `Not ready yet: ${res.reasons.join("; ")}` : `Prepared ${res.drafts ?? 0} draft(s), ${res.verified ?? 0} verified.`);
+        setActionNote(res.reasons.length
+          ? `Not ready yet: ${[...new Set(res.reasons)].join("; ")}.${res.can_approve_anyway ? " Open the Verification tab to check and approve anyway." : ""}`
+          : `Prepared ${res.drafts ?? 0} draft(s), ${res.verified ?? 0} ready to send.`);
+      }
+      if (label === "send" && res?.results) {
+        const fails = res.results.filter((r) => !r.sent);
+        setActionNote(fails.length
+          ? fails.map((r) => `Not sent to ${r.recipient}: ${(r.messages ?? []).map((m) => `${m.title}. ${m.fix}`).join(" ")}`).join("\n")
+          : `Sent to ${res.results.length} recipient${res.results.length === 1 ? "" : "s"}.`);
       }
       await reload(); onChanged(); mutate("/dashboard");
     }
@@ -261,7 +273,7 @@ export function ApplicationDrawer({ id, section, onClose, onChanged }: {
                     <p className="text-sm"><span className="text-muted">Subject: </span>{e.subject}</p>
                     <Textarea readOnly value={e.body} className="min-h-[260px] bg-paper text-[13px] leading-relaxed" aria-label="Email body" />
                     <p className="text-xs text-muted">Attachment: {e.attachment ?? "none"} · written by {e.generator === "llm" ? "the language model" : "a fixed template"}</p>
-                    {e.attempts.length > 0 && <ul className="text-xs text-muted">{e.attempts.map((t, i) => <li key={i}>{dateTime(t.at)} · {t.outcome}{t.error ? ` · ${t.error}` : ""}</li>)}</ul>}
+                    {e.attempts.length > 0 && <ul className="text-xs text-muted">{e.attempts.map((t, i) => <li key={i}>{dateTime(t.at)} · {t.outcome}{t.explained ? ` · ${t.explained.title}. ${t.explained.fix}` : ""}</li>)}</ul>}
                   </div>
                 </div>
               )) : <p className="text-sm text-muted">No email has been generated yet. Prepare it to find recipients, write the email and run verification.</p>
@@ -272,23 +284,15 @@ export function ApplicationDrawer({ id, section, onClose, onChanged }: {
               a.emails?.length ? a.emails.map((e) => (
                 <div key={e.id} className="mb-6">
                   <p className="mb-2 text-sm font-medium">{e.recipient_email}</p>
-                  {e.verification ? (
-                    <>
-                      <VerificationLedger v={e.verification} />
-                      <p className="mt-3 text-sm"><Badge tone={e.verification.verification_status === "PASSED" ? "good" : "bad"}>{e.verification.verification_status === "PASSED" ? "Passed" : "Failed"}</Badge>
-                        <span className="ml-2 text-muted">Recommendation: {e.verification.approval_recommendation.toLowerCase()} · confidence {Math.round(e.verification.confidence_score * 100)}%</span></p>
-                      {e.verification.errors.length > 0 && <Section title="Errors"><ul className="list-disc space-y-1 pl-5 text-sm text-rose">{e.verification.errors.map((x) => <li key={x}>{x.replace(/^CRITICAL: /, "")}</li>)}</ul></Section>}
-                      {e.verification.warnings.length > 0 && <Section title="Warnings"><ul className="list-disc space-y-1 pl-5 text-sm text-amber">{e.verification.warnings.map((x) => <li key={x}>{x}</li>)}</ul></Section>}
-                      <p className="text-xs text-faint">Checked {dateTime(e.verification.created_at)}</p>
-                    </>
-                  ) : <p className="text-sm text-muted">Not verified yet.</p>}
+                  <VerificationPanel appId={a.id} email={e} links={a.check_links} autoSendOn={!!sys?.auto_send_enabled}
+                    onChanged={() => { reload(); onChanged(); mutate("/dashboard"); mutate("/applications/counts"); }} />
                 </div>
               )) : <p className="text-sm text-muted">Nothing to verify until an email is prepared.</p>
             )}
 
             <div className="mt-8 border-t border-line pt-4">
               <ErrorNote error={actionErr} />
-              {actionNote && <p role="status" className="mt-2 rounded-md border border-line px-3 py-2 text-sm text-amber">{actionNote}</p>}
+              {actionNote && <p role="status" className="mt-2 animate-fade-in whitespace-pre-line rounded-md border border-line px-3 py-2 text-sm text-amber">{actionNote}</p>}
               {a.method === "EMAIL" && a.status !== "SENT" && a.status !== "REPLIED" && (
                 <div className="mt-2 flex flex-wrap gap-2">
                   <Button disabled={!!busy} onClick={() => run("prepare", `/applications/${a.id}/prepare`)}>{busy === "prepare" ? "Preparing…" : "Prepare email"}</Button>

@@ -34,7 +34,8 @@ from ..services.email_validation import verify_email
 from ..services.llm import router_status
 from ..services.matching import match_job
 from ..services.resume_engine import archive_processed_copy, process_resume, save_upload, scan_resume_directory
-from ..services.sending import record_verification, send_email
+from ..services.sending import approve_anyway, record_verification, send_email
+from ..services.verification_messages import explain_send_reason
 from ..services.verifier import verify_application_email
 from .deps import Auth, DB, page_params
 from .serializers import application_dict, email_dict, iso, job_dict, resume_dict
@@ -441,6 +442,30 @@ def verify_email_endpoint(aid: int, db: Session = DB):
     db.commit()
     return {"reports": out}
 
+class ApproveBody(BaseModel):
+    confirm: bool = False
+    note: str | None = Field(None, max_length=500)
+
+
+@router.post("/applications/{aid}/approve-anyway")
+def approve_anyway_endpoint(aid: int, body: ApproveBody, db: Session = DB):
+    """Accept the SOFT findings ("could not confirm") on this application's unsent emails.
+    Manual mode only, requires explicit confirmation, never overrides anything hard, and is logged."""
+    if not body.confirm:
+        raise HTTPException(400, detail={"code": "confirm_required", "message": "Confirm that you have checked the listed items."})
+    if get_all_settings(db)["auto_send_enabled"]:
+        raise HTTPException(409, detail={"code": "auto_send_on", "message": "Approve anyway only works in manual mode. Turn auto-send off in Settings first."})
+    a = _app(db, aid)
+    results = []
+    for e in list(a.emails):
+        if e.status in ("SENT", "SENDING"):
+            continue
+        ok, info = approve_anyway(db, e, note=body.note)
+        results.append({"email_id": e.id, "recipient": e.recipient_email, "approved": ok, **info})
+    if not results:
+        raise HTTPException(409, detail={"code": "nothing_to_approve", "message": "No unsent emails. Prepare the email first."})
+    return {"results": results}
+
 
 @router.post("/applications/{aid}/send")
 def send_application(aid: int, db: Session = DB):
@@ -451,7 +476,8 @@ def send_application(aid: int, db: Session = DB):
         if e.status in ("SENT", "SENDING"):
             continue
         ok, reasons = send_email(db, e, automatic=False)
-        results.append({"email_id": e.id, "recipient": e.recipient_email, "sent": ok, "reasons": reasons})
+        results.append({"email_id": e.id, "recipient": e.recipient_email, "sent": ok, "reasons": reasons,
+                        "messages": [explain_send_reason(r) for r in reasons]})
     if not results:
         raise HTTPException(409, detail={"code": "nothing_to_send", "message": "No unsent emails; run prepare first"})
     return {"results": results}

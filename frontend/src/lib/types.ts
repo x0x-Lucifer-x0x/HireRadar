@@ -69,6 +69,24 @@ export type Verification = {
   approval_recommendation: string;
   llm_review: unknown;
   created_at: string;
+  findings?: Finding[];
+  hard?: Finding[];
+  soft?: Finding[];
+  notes?: Finding[];
+  can_approve_anyway?: boolean;
+};
+
+export type Finding = {
+  code: string;
+  level: "HARD" | "SOFT" | "WARN";
+  title: string;
+  what: string;
+  fix: string;
+};
+export type CheckLinks = {
+  post: string | null;
+  company: string | null;
+  search: string | null;
 };
 
 export type AppEmail = {
@@ -82,7 +100,14 @@ export type AppEmail = {
   sent_at: string | null;
   attachment: string | null;
   verification: Verification | null;
-  attempts: { outcome: string; error: string | null; at: string }[];
+  manually_approved?: boolean;
+  approved_at?: string | null;
+  attempts: {
+    outcome: string;
+    error: string | null;
+    at: string;
+    explained?: { title: string; fix: string } | null;
+  }[];
 };
 
 export type MatchDetail = {
@@ -116,12 +141,17 @@ export type Application = {
   verification: Verification | null;
   match?: MatchDetail | null;
   emails?: AppEmail[];
+  check_links?: CheckLinks;
   events?: { type: string; detail: unknown; at: string }[];
 };
 
-export type TabCounts = { active: number; applied: number; needs_review: number; found_today: number };
+export type TabCounts = {
+  active: number;
+  applied: number;
+  needs_review: number;
+  found_today: number;
+};
 export type AppCounts = TabCounts & { email: TabCounts; link: TabCounts };
-
 
 export type Resume = {
   id: number;

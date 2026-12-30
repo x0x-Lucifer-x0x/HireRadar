@@ -5,7 +5,7 @@ import enum
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (
-    JSON, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint,
+    JSON, Boolean, Date, DateTime, false, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -400,6 +400,9 @@ class ApplicationEmail(Base):
     gmail_thread_id: Mapped[str | None] = mapped_column(String(100), index=True)
     rfc_message_id: Mapped[str | None] = mapped_column(String(300), index=True)
     sent_at: Mapped[datetime | None] = mapped_column(TZDateTime())
+    manually_approved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    approved_codes: Mapped[list | None] = mapped_column(JSON)
+    approved_at: Mapped[datetime | None] = mapped_column(TZDateTime())
     created_at: Mapped[datetime] = mapped_column(TZDateTime(), default=utcnow)
 
     verification_reports: Mapped[list["EmailVerificationReport"]] = relationship(cascade="all, delete-orphan")
@@ -424,6 +427,7 @@ class EmailVerificationReport(Base):
     confidence_score: Mapped[float] = mapped_column(Float)
     approval_recommendation: Mapped[str] = mapped_column(String(20))
     llm_review: Mapped[dict | None] = mapped_column(JSON)
+    findings: Mapped[list | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(TZDateTime(), default=utcnow)
 
 

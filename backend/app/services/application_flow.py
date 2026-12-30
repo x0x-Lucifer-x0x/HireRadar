@@ -59,6 +59,7 @@ def prepare_email_application(db: Session, app: Application, *, use_llm: bool = 
 
     local_resume = ensure_local(resume)
     att_hash = file_hash(local_resume)
+    soft_only = 0
     for contact, check in contacts:
         existing = db.scalar(select(ApplicationEmail).where(ApplicationEmail.application_id == app.id,
                                                             ApplicationEmail.recipient_email == contact.email))
@@ -72,6 +73,7 @@ def prepare_email_application(db: Session, app: Application, *, use_llm: bool = 
             db.add(existing)
         else:
             existing.subject, existing.body, existing.generator, existing.status = draft.subject, draft.body, draft.generator, "DRAFT"
+            existing.manually_approved, existing.approved_codes, existing.approved_at = False, None, None  # new text: approval no longer applies
         existing.attachment_path, existing.attachment_hash = str(local_resume), att_hash
         db.flush()
         summary["drafts"] += 1
@@ -82,12 +84,17 @@ def prepare_email_application(db: Session, app: Application, *, use_llm: bool = 
             summary["verified"] += 1
         else:
             summary["blocked"] += 1
-            summary["reasons"].extend(report.errors[:3])
+            summary["reasons"].extend(f["title"] for f in report.findings if f["level"] in ("HARD", "SOFT"))
+            if report.can_approve_anyway:
+                soft_only += 1
 
     if summary["verified"] > 0:
         app.status = ApplicationStatus.READY_TO_SEND.value
+    elif soft_only and soft_only == summary["blocked"]:
+        app.status = ApplicationStatus.REVIEW_REQUIRED.value  # only soft problems: a person can approve anyway
     else:
         app.status = ApplicationStatus.VERIFICATION_FAILED.value
+    summary["can_approve_anyway"] = bool(soft_only)
     db.add(ApplicationEvent(application_id=app.id, event_type="prepared", detail=summary))
     audit(db, "application.prepared", "application", app.id, summary)
     db.commit()
@@ -110,7 +117,8 @@ def send_ready_applications(db: Session, *, sender=None, use_llm: bool = True) -
                        .order_by(Application.id)).all()
     for app in ready:
         emails = db.scalars(select(ApplicationEmail).where(ApplicationEmail.application_id == app.id,
-                                                           ApplicationEmail.status == "VERIFIED")
+                                                           ApplicationEmail.status == "VERIFIED",
+                                                           ApplicationEmail.manually_approved.is_(False))  # manual-only
                             .order_by(ApplicationEmail.id)).all()
         for email in emails:
             out["attempted"] += 1
